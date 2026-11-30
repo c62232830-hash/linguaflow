@@ -26,6 +26,29 @@ from .translator import Translator
 
 log = logging.getLogger(__name__)
 
+SCRIPTS = {"ru": "cyr", "uk": "cyr", "kk": "cyr", "be": "cyr", "ja": "cjk", "zh": "cjk", "ko": "hangul",
+           "ar": "arabic", "hi": "deva"}          # everything else: latin
+
+
+def script_of(text: str) -> str:
+    counts = {"cyr": 0, "latin": 0, "cjk": 0, "hangul": 0, "arabic": 0, "deva": 0}
+    for ch in text:
+        o = ord(ch)
+        if 0x400 <= o <= 0x4FF:
+            counts["cyr"] += 1
+        elif ch.isascii() and ch.isalpha() or 0xC0 <= o <= 0x24F:
+            counts["latin"] += 1
+        elif 0x3040 <= o <= 0x30FF or 0x4E00 <= o <= 0x9FFF:
+            counts["cjk"] += 1
+        elif 0xAC00 <= o <= 0xD7AF:
+            counts["hangul"] += 1
+        elif 0x600 <= o <= 0x6FF:
+            counts["arabic"] += 1
+        elif 0x900 <= o <= 0x97F:
+            counts["deva"] += 1
+    best = max(counts, key=counts.get)
+    return best if counts[best] else "latin"
+
 
 class Pipeline(QObject):
     levels = Signal(float, float)                 # mic, system  (0..1)
@@ -130,10 +153,17 @@ class Pipeline(QObject):
                 self.explained.emit(utt_id, f"⚠ {e}")
         self._pool.submit(job)
 
-    def retranslate(self, text: str, src: str, dst: str):
-        """Used by the manual input box on the Live page."""
+    def translate_typed(self, text: str):
+        """Manual input box: my text -> companion's language; their text -> mine.
+        The language is told apart by its alphabet (ru vs en, ja, ar…)."""
+        me, other = self.s.target_lang, self.companion_lang()
+        sc = script_of(text)
+        if sc == SCRIPTS.get(other, "latin") and sc != SCRIPTS.get(me, "latin"):
+            src, dst, who = other, me, "Собеседник"
+        else:
+            src, dst, who = me, other, "Вы"
         u = Utterance(source="mic", audio=np.zeros(1, np.float32))
-        u.text, u.lang, u.speaker = text, src, "Вы"
+        u.text, u.lang, u.speaker = text, src, who
         self.recognized.emit(u.id, "mic", u.speaker, text, src)
         self._submit_translation(u, dst)
 
@@ -249,9 +279,22 @@ class Pipeline(QObject):
             finally:
                 self._asr_busy = False
 
+    def companion_lang(self) -> str:
+        """Language of the person I talk to: chosen in settings, else the last one heard."""
+        s = self.s
+        if s.source_lang not in ("auto", s.target_lang):
+            return s.source_lang
+        if self._last_foreign and self._last_foreign != s.target_lang:
+            return self._last_foreign
+        return "en" if s.target_lang != "en" else "ru"
+
+    def _mic_is_shared(self) -> bool:
+        """One microphone for both people (in-person talk without system audio)."""
+        return self.s.two_way and not self.s.capture_system
+
     def _lang_hint(self, source: str):
         s = self.s
-        if source == "mic" and s.two_way:
+        if source == "mic" and not self._mic_is_shared():
             return s.target_lang
         if not s.auto_detect and s.source_lang != "auto":
             return s.source_lang
@@ -259,12 +302,16 @@ class Pipeline(QObject):
 
     def _final(self, u: Utterance):
         s = self.s
+        me, other = s.target_lang, self.companion_lang()
         language = None
-        if source_fixed := (not s.auto_detect and s.source_lang != "auto"):
-            language = s.source_lang if u.source == "system" or not s.two_way else s.target_lang
-        elif s.two_way and s.source_lang != "auto":
-            language, _ = self.engine.detect(u.audio, [s.source_lang, s.target_lang])
+        source_fixed = False
+        if u.source == "mic" and not self._mic_is_shared():
+            language, source_fixed = me, True          # the microphone is me: no guessing
+        elif u.source == "mic":
+            language, _ = self.engine.detect(u.audio, [me, other])
             language = language or None
+        elif not s.auto_detect and s.source_lang != "auto":
+            language, source_fixed = s.source_lang, True
         text, lang, prob = self.engine.transcribe(u.audio, language=language, beam_size=s.beam_size)
         self.partial.emit(u.source, "")
         if not text:
@@ -274,17 +321,15 @@ class Pipeline(QObject):
         self.language.emit(lang, prob)
 
         if u.source == "mic":
-            u.speaker = "Вы"
+            u.speaker = "Вы" if lang == me or not self._mic_is_shared() else "Собеседник"
         else:
             u.speaker = (self.speakers.identify(u.audio) if s.diarization else "") or "Собеседник"
 
-        me = s.target_lang
-        if s.two_way and lang == me:
-            dst = s.source_lang if s.source_lang != "auto" else self._last_foreign
+        if lang == me:
+            dst = other                                 # my speech -> companion's language
         else:
-            dst = me
-            if lang != me:
-                self._last_foreign = lang
+            dst = me                                    # their speech -> my language
+            self._last_foreign = lang
         self.recognized.emit(u.id, u.source, u.speaker, text, lang)
         self._submit_translation(u, dst)
 

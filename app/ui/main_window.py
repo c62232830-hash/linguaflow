@@ -213,8 +213,7 @@ class MainWindow(QWidget):
         self.live.modes.set_mode(self.s.mode)
 
     def _manual(self, text):
-        dst = self.s.source_lang if self.s.source_lang != "auto" else self.pipe._last_foreign
-        self.pipe.retranslate(text, self.s.target_lang, dst)
+        self.pipe.translate_typed(text)
 
     def _hotkey(self, action):
         if action == "toggle":

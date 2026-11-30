@@ -40,6 +40,22 @@ _JUNK = re.compile(
     r"dimatorzok|ご視聴ありがとう|字幕)", re.I)
 
 
+def _norm(t: str) -> str:
+    return re.sub(r"[\W_]+", " ", t.lower()).strip()
+
+
+def _dedupe_halves(text: str) -> str:
+    """'добрый день … пожалуйста добрый день … пожалуйста' -> one copy."""
+    words = text.split()
+    n = len(words)
+    for k in range(n // 2, 1, -1):
+        if n % k == 0 and n // k >= 2:
+            chunks = [_norm(" ".join(words[i:i + k])) for i in range(0, n, k)]
+            if len(set(chunks)) == 1:
+                return " ".join(words[:k])
+    return text
+
+
 def cuda_available() -> bool:
     try:
         import ctranslate2
@@ -123,8 +139,10 @@ class WhisperEngine:
         for s in segments:
             if s.no_speech_prob > 0.7 and s.avg_logprob < -0.8:
                 continue
-            parts.append(s.text.strip())
-        text = " ".join(p for p in parts if p).strip()
+            t = s.text.strip()
+            if t and (not parts or _norm(t) != _norm(parts[-1])):   # Whisper sometimes repeats a phrase
+                parts.append(t)
+        text = _dedupe_halves(" ".join(parts).strip())
         if _JUNK.search(text) or len(re.sub(r"\W", "", text)) < 2:
             text = ""
         return text, info.language, float(info.language_probability)

@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "LinguaFlow"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 UPDATE_REPO = "c62232830-hash/linguaflow"     # GitHub releases feed
 APP_DIR = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
 APP_DIR.mkdir(parents=True, exist_ok=True)
