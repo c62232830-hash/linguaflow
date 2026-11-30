@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QHBoxLayout
                                QWidget)
 
 APP = "LinguaFlow"
-VERSION = "1.2"
+VERSION = "1.2.1"
 PY_VER = "3.12.10"
 PY_URL = f"https://www.python.org/ftp/python/{PY_VER}/python-{PY_VER}-embed-amd64.zip"
 GETPIP_URL = "https://bootstrap.pypa.io/get-pip.py"
@@ -266,9 +266,22 @@ class InstallWorker(QThread):
                 self.status.emit("Жду закрытия LinguaFlow…")
                 stop_app(d)
                 self.status.emit("Копирую файлы приложения…")
-                shutil.rmtree(appdir)     # upgrade of our own install (MARKER checked above)
+                # upgrade of our own install (MARKER checked above): move the old version aside
+                # first, so a locked file can't leave a half-deleted program behind
+                old = d / "linguaflow.old"
+                shutil.rmtree(old, ignore_errors=True)
+                for attempt in range(10):
+                    try:
+                        appdir.rename(old)
+                        break
+                    except OSError:
+                        if attempt == 9:
+                            raise RuntimeError("Файлы LinguaFlow заняты другой программой. "
+                                               "Закройте LinguaFlow и нажмите «Повторить».")
+                        time.sleep(1)
             with zipfile.ZipFile(resource("payload.zip")) as z:
                 z.extractall(appdir)
+            shutil.rmtree(d / "linguaflow.old", ignore_errors=True)
             self._set(0.03)
 
             if not py.exists():
@@ -865,6 +878,11 @@ class Window(QWidget):
 
 # ════════════════════════════════════════════════════════════════ entry
 def main():
+    # never sit inside a folder we may have to replace or delete
+    try:
+        os.chdir(tempfile.gettempdir())
+    except OSError:
+        pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--update", action="store_true")

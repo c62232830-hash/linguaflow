@@ -148,6 +148,7 @@ class Updater(QObject):
         d = install_dir()
         if d is None:
             return False
-        subprocess.Popen([setup_path, "--update", "--dir", str(d)],
+        # cwd outside the install folder, or Windows won't let the installer replace it
+        subprocess.Popen([setup_path, "--update", "--dir", str(d)], cwd=str(Path(setup_path).parent),
                          creationflags=0x00000008, close_fds=True)   # DETACHED_PROCESS
         return True
