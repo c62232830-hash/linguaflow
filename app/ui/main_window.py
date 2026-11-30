@@ -102,6 +102,8 @@ class MainWindow(QWidget):
         live.manual_translate.connect(self._manual)
         live.overlay_toggled.connect(self.set_overlay_visible)
         live.lock_toggled.connect(lambda on: self.overlay.set_locked(on))
+        live.source_toggled.connect(self._toggle_source)
+        live.show_source_switches()
         live.feed.speak.connect(self.tts.speak)
         live.feed.explain.connect(p.explain)
 
@@ -233,9 +235,21 @@ class MainWindow(QWidget):
                 self.overlay.show_note("✦ Объясняю фразу…", card.original_text)
 
     # ───────────────────────────────────────────── pipeline events
+    def _toggle_source(self, name: str):
+        key = "capture_mic" if name == "mic" else "capture_system"
+        setattr(self.s, key, not getattr(self.s, key))
+        on = getattr(self.s, key)
+        self._setting_changed(key, source="live")
+        if not self.pipe.running:
+            self.live.show_source_switches()
+        what = "Микрофон" if name == "mic" else "Системный звук"
+        self.toast.show_msg(f"{what} {'включён' if on else 'выключен'}", "ok", 1600)
+
     def _on_state(self, st):
         self.live.set_state(st)
         self.live.set_running(self.pipe.running)
+        if st == "idle":
+            self.live.show_source_switches()
 
     def _on_translated(self, t):
         self.live.feed.translated(t)

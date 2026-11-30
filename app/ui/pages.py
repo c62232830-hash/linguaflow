@@ -51,6 +51,7 @@ class LivePage(QWidget):
     manual_translate = Signal(str)
     overlay_toggled = Signal(bool)
     lock_toggled = Signal(bool)
+    source_toggled = Signal(str)        # "mic" | "system"
 
     def __init__(self, settings, parent=None):
         super().__init__(parent)
@@ -114,6 +115,10 @@ class LivePage(QWidget):
         self.chip_lang = StatChip("Язык речи", "globe")
         self.chip_mic = StatChip("Микрофон", "mic")
         self.chip_sys = StatChip("Системный звук", "speaker")
+        for chip, name in ((self.chip_mic, "mic"), (self.chip_sys, "system")):
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setToolTip("Нажмите, чтобы включить или выключить")
+            chip.clicked.connect(lambda n=name: self.source_toggled.emit(n))
         self.chip_model = StatChip("Распознавание", "sparkle")
         self.chip_backend = StatChip("Перевод", "subtitles")
         for i, c in enumerate((self.chip_latency, self.chip_lang, self.chip_mic, self.chip_sys,
@@ -268,6 +273,11 @@ class LivePage(QWidget):
     def set_levels(self, mic, sys_):
         self.wave.push(mic, sys_)
         self.orb.set_level(max(mic, sys_))
+
+    def show_source_switches(self):
+        """State of the mic / system switches while translation is stopped."""
+        for on, chip in ((self.s.capture_mic, self.chip_mic), (self.s.capture_system, self.chip_sys)):
+            chip.set("Включён" if on else "Выключен", T.accent if on else T.faint)
 
     def set_sources(self, d: dict):
         for name, chip in (("mic", self.chip_mic), ("system", self.chip_sys)):
@@ -567,6 +577,8 @@ class SettingsPage(QWidget):
         self.combo(v, "mic_device", "Устройство микрофона",
                    [("По умолчанию", "")] + [(n, n) for n in self._devices["inputs"]], width=240)
         self.toggle(v, "capture_system", "Системный звук (WASAPI)", "Видео, игры, Discord, Zoom")
+        self.toggle(v, "mic_duplex_guard", "Не слушать микрофон, пока говорит собеседник",
+                    "Защита от эха из колонок. В наушниках можно выключить")
         self.combo(v, "output_device", "Источник системного звука",
                    [("По умолчанию", "")] + [(n, n) for n in self._devices["outputs"]], width=240)
         self.slider(v, "vad_sensitivity", "Чувствительность", 0, 100, 0.01, "{:.0%}",

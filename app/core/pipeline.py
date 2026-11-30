@@ -196,9 +196,11 @@ class Pipeline(QObject):
         lv = {"mic": 0.0, "system": 0.0}
         last_health = 0.0
         stop = self._pump_stop
+        sys_busy_until = 0.0
         while not stop.wait(0.03):
             muted = self._muted()
-            for name, src in list(self._sources.items()):
+            # system first: while the companion speaks, the mic is ignored (speaker echo)
+            for name, src in sorted(self._sources.items(), key=lambda kv: kv[0] != "system"):
                 chunks = src.drain()
                 seg = self._segs[name]
                 if not chunks:
@@ -207,9 +209,13 @@ class Pipeline(QObject):
                 x = np.concatenate(chunks)
                 target = level01(rms_db(x))
                 lv[name] = max(target, lv[name] * 0.8)
-                if muted:
+                echo = (name == "mic" and self.s.mic_duplex_guard and "system" in self._sources
+                        and time.monotonic() < sys_busy_until)
+                if muted or echo:
                     seg.reset()
                     continue
+                if name == "system" and seg.active:
+                    sys_busy_until = time.monotonic() + 0.4
                 for phrase in seg.feed(x):
                     self._asr_q.put(("final", Utterance(source=name, audio=phrase)))
             for name in ("mic", "system"):

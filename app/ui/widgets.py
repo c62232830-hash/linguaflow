@@ -610,6 +610,12 @@ class ModeSelector(QWidget):
 
 # ════════════════════════════════════════════════════════════════ status chips
 class StatChip(QWidget):
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+
     def __init__(self, title: str, glyph: str, parent=None):
         super().__init__(parent)
         self.title, self.glyph = title.upper(), ICONS.get(glyph, glyph)

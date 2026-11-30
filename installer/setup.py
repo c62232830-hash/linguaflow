@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QHBoxLayout
                                QWidget)
 
 APP = "LinguaFlow"
-VERSION = "1.2.2"
+VERSION = "1.2.3"
 PY_VER = "3.12.10"
 PY_URL = f"https://www.python.org/ftp/python/{PY_VER}/python-{PY_VER}-embed-amd64.zip"
 GETPIP_URL = "https://bootstrap.pypa.io/get-pip.py"

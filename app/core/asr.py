@@ -112,6 +112,7 @@ class WhisperEngine:
 
     def transcribe(self, audio: np.ndarray, language: str | None = None, beam_size: int = 2,
                    prompt: str | None = None, fast: bool = False) -> tuple[str, str, float]:
+        audio = np.ascontiguousarray(audio, dtype=np.float32)   # Silero VAD rejects float64
         try:
             return self._transcribe(audio, language, beam_size, prompt, fast, vad=not fast and self.vad_ok)
         except RuntimeError as e:

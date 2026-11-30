@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "LinguaFlow"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 UPDATE_REPO = "c62232830-hash/linguaflow"     # GitHub releases feed
 APP_DIR = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
 APP_DIR.mkdir(parents=True, exist_ok=True)
@@ -87,6 +87,7 @@ class Settings:
     tts_volume: int = 90
     tts_scope: str = "theirs"          # all / mine / theirs
     mute_during_tts: bool = True       # echo guard
+    mic_duplex_guard: bool = True      # ignore the mic while the companion speaks (speaker echo)
 
     # overlay
     overlay_visible: bool = True
