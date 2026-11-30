@@ -14,7 +14,8 @@ from PySide6.QtCore import (QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer, QV
 from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QLinearGradient, QPainter,
                            QPainterPath, QPen, QRadialGradient)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QFrame, QGraphicsOpacityEffect,
-                               QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout,
+                               QWidget)
 
 from .theme import ICONS, T, font, icon_font
 
@@ -708,6 +709,12 @@ class TitleBar(QWidget):
         self.badge = badge
         lay.addWidget(badge, 0, Qt.AlignVCenter)
         lay.addStretch(1)
+        self.update_btn = QPushButton("")
+        self.update_btn.setCursor(Qt.PointingHandCursor)
+        self.update_btn.hide()
+        self.refresh_update_style()
+        lay.addWidget(self.update_btn)
+        lay.addSpacing(10)
         self.mode_label = QLabel("")
         self.mode_label.setObjectName("muted")
         self.mode_label.setFont(font(12))
@@ -721,7 +728,15 @@ class TitleBar(QWidget):
         lay.addWidget(b_min)
         lay.addWidget(b_close)
 
+    def refresh_update_style(self):
+        self.update_btn.setStyleSheet(
+            "QPushButton{color:white;font-weight:600;font-size:12px;padding:5px 14px;border:none;"
+            "border-radius:13px;background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+            f"stop:0 {T.accent.name()},stop:1 {T.accent2.name()});}}"
+            "QPushButton:disabled{background:rgba(255,255,255,30);color:#C9CEDA;}")
+
     def refresh_accent(self):
+        self.refresh_update_style()
         self.badge.setStyleSheet(f"color: white; padding: 2px 7px; border-radius: 8px;"
                                  f"background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {T.accent.name()}, stop:1 {T.accent2.name()});")
 

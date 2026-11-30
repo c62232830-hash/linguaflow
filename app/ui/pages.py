@@ -8,10 +8,11 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
                                QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QPushButton, QScrollArea, QSlider, QTextBrowser, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QScrollArea, QSlider, QTextBrowser,
+                               QVBoxLayout, QWidget)
 
 from .. import languages as L
-from ..config import MODE_TITLES
+from ..config import APP_VERSION, MODE_TITLES
 from .theme import ACCENT_PRESETS, T, font
 from .widgets import (W600, Feed, GlassCard, GlowButton, IconButton, ModeSelector, Orb, StatChip,
                       Toggle, Waveform, section_label)
@@ -395,6 +396,9 @@ class SettingsPage(QWidget):
     changed = Signal(str)
     test_voice = Signal()
     reset_overlay = Signal()
+    check_updates = Signal()
+    install_update = Signal()
+    open_release = Signal()
 
     def __init__(self, settings, parent=None):
         super().__init__(parent)
@@ -621,6 +625,39 @@ class SettingsPage(QWidget):
         self.slider(v, "window_opacity", "Непрозрачность окна", 70, 100, 0.01, "{:.0%}")
         self.toggle(v, "history_enabled", "Сохранять историю разговоров")
 
+        v = self._card("Обновления")
+        self.l_version = QLabel(f"Установлена версия {APP_VERSION}")
+        v.addWidget(self.l_version)
+        self.l_update = QLabel("Обновления ещё не проверялись")
+        self.l_update.setObjectName("muted")
+        self.l_update.setWordWrap(True)
+        v.addWidget(self.l_update)
+        self.update_bar = QProgressBar()
+        self.update_bar.setRange(0, 1000)
+        self.update_bar.setTextVisible(False)
+        self.update_bar.setFixedHeight(6)
+        self.update_bar.setStyleSheet(
+            "QProgressBar{background:rgba(255,255,255,20);border:none;border-radius:3px;}"
+            f"QProgressBar::chunk{{border-radius:3px;background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+            f"stop:0 {T.accent.name()},stop:1 {T.accent2.name()});}}")
+        self.update_bar.hide()
+        v.addWidget(self.update_bar)
+        brow = QHBoxLayout()
+        self.b_check = QPushButton("Проверить обновления")
+        self.b_install = QPushButton("Обновить")
+        self.b_notes = QPushButton("Что нового")
+        for b in (self.b_check, self.b_install, self.b_notes):
+            b.setObjectName("flat")
+            b.setCursor(Qt.PointingHandCursor)
+            brow.addWidget(b)
+        brow.addStretch(1)
+        self.b_install.hide()
+        self.b_check.clicked.connect(lambda: (self.set_update_status("Проверяю…"), self.check_updates.emit()))
+        self.b_install.clicked.connect(self.install_update.emit)
+        self.b_notes.clicked.connect(self.open_release.emit)
+        v.addLayout(brow)
+        self.toggle(v, "auto_update", "Проверять автоматически", "При запуске и каждые 6 часов")
+
         v = self._card("Горячие клавиши")
         hint = QLabel("Работают глобально, в том числе поверх игр в оконном режиме без рамки.")
         hint.setObjectName("muted")
@@ -632,6 +669,29 @@ class SettingsPage(QWidget):
         self.keyseq(v, "hk_mode", "Следующий режим")
         self.keyseq(v, "hk_explain", "Объяснить последнюю фразу")
         self.grid.setRowStretch(self.grid.rowCount(), 1)
+
+    # ── updates ──
+    def set_update_status(self, text: str, kind: str = "muted"):
+        color = {"ok": T.ok, "warn": T.warn, "error": T.err}.get(kind, T.muted)
+        self.l_update.setStyleSheet(f"color: {color.name()};")
+        self.l_update.setText(text)
+
+    def set_update_available(self, info: dict, can_install: bool):
+        notes = info.get("notes", "").replace("\r", "")
+        first = next((ln.strip(" -*#") for ln in notes.split("\n") if ln.strip(" -*#")), "")
+        self.set_update_status(f"Доступна версия {info['version']}" + (f": {first[:140]}" if first else ""), "ok")
+        self.b_install.setText(f"Обновить до {info['version']}" if can_install else "Скачать с GitHub")
+        self.b_install.show()
+
+    def set_update_progress(self, p: float | None):
+        if p is None:
+            self.update_bar.hide()
+            self.b_install.setEnabled(True)
+            return
+        self.update_bar.show()
+        self.update_bar.setValue(int(p * 1000))
+        self.b_install.setEnabled(False)
+        self.set_update_status(f"Скачиваю обновление… {int(p * 100)}%")
 
     def _voice_items(self):
         langs = [self.s.target_lang] + ([self.s.source_lang] if self.s.source_lang not in (L.AUTO, self.s.target_lang) else [])

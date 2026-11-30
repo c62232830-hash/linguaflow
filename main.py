@@ -22,6 +22,7 @@ from app.core.history import History
 from app.core.hotkeys import HotkeyManager
 from app.core.pipeline import Pipeline
 from app.core.tts import TTSPlayer
+from app.core.updater import Updater
 from app.ui import win32
 from app.ui.main_window import MainWindow
 from app.ui.overlay import SubtitleOverlay
@@ -119,6 +120,9 @@ def main():
     win.attach_hotkeys(HotkeyManager(app, int(win.winId())))
     win._tray = make_tray(app, win, icon)
     pipeline.preload()                      # load Whisper in the background right away
+    updater = Updater(s)
+    win.attach_updater(updater)
+    updater.start()                         # checks GitHub releases 6 s after start, then every 6 h
     QTimer.singleShot(1500, lambda: win.live.update_backend_chip(pipeline.translator.status()))
     log.info("LinguaFlow started")
     sys.exit(app.exec())

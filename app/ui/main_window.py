@@ -9,7 +9,11 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen,
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QSizeGrip, QStackedWidget, QVBoxLayout,
                                QWidget)
 
-from ..config import MODE_TITLES, MODES
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
+
+from ..config import APP_VERSION, MODE_TITLES, MODES
+from ..core.updater import RELEASES_PAGE
 from .pages import HistoryPage, LivePage, SettingsPage
 from .theme import T, stylesheet
 from .widgets import NavRail, TitleBar, Toast, anim, fade_in
@@ -110,6 +114,63 @@ class MainWindow(QWidget):
         self.overlay.geometry_changed.connect(self._save.start)
         self.overlay.closed.connect(lambda: self.set_overlay_visible(False))
         self._explain_for_overlay: int | None = None
+
+    # ───────────────────────────────────────────── updates
+    def attach_updater(self, upd):
+        self.updater = upd
+        upd.available.connect(self._update_available)
+        upd.uptodate.connect(lambda: (self.sett.set_update_status(f"У вас последняя версия {APP_VERSION}", "ok"),
+                                      self.toast.show_msg("Установлена последняя версия", "ok", 2200)))
+        upd.progress.connect(self._update_progress)
+        upd.ready.connect(self._update_ready)
+        upd.error.connect(self._update_error)
+        self.title.update_btn.clicked.connect(self.start_update)
+        self.sett.check_updates.connect(lambda: upd.check(manual=True))
+        self.sett.install_update.connect(self.start_update)
+        self.sett.open_release.connect(
+            lambda: QDesktopServices.openUrl(QUrl((upd.latest or {}).get("page") or RELEASES_PAGE)))
+
+    def _update_available(self, info):
+        v = info["version"]
+        self.title.update_btn.setText(f"↑  Обновить до {v}")
+        self.title.update_btn.setEnabled(True)
+        self.title.update_btn.show()
+        self.sett.set_update_available(info, self.updater.can_self_update)
+        self.toast.show_msg(f"Доступна версия {v}: нажмите «Обновить» в заголовке окна", "ok", 6000)
+
+    def start_update(self):
+        upd = self.updater
+        info = upd.latest or {}
+        if not upd.can_self_update or not info.get("url"):
+            # source checkout or no installer asset: let the user download it
+            QDesktopServices.openUrl(QUrl(info.get("page") or RELEASES_PAGE))
+            return
+        if self.pipe.running:
+            self.toggle()
+        self.title.update_btn.setEnabled(False)
+        self.title.update_btn.setText("Загрузка 0%")
+        upd.download()
+
+    def _update_progress(self, p):
+        self.title.update_btn.setText(f"Загрузка {int(p * 100)}%")
+        self.sett.set_update_progress(p)
+
+    def _update_ready(self, path):
+        self.sett.set_update_progress(None)
+        self.title.update_btn.setText("Устанавливаю…")
+        if self.updater.apply(path):
+            self.toast.show_msg("Устанавливаю обновление: LinguaFlow перезапустится сам", "ok", 3000)
+            QTimer.singleShot(900, self.close)
+        else:
+            self._update_error("Это копия из исходников: запустите скачанный установщик вручную")
+
+    def _update_error(self, msg):
+        self.toast.show_msg(msg, "warn", 5000)
+        self.sett.set_update_progress(None)
+        self.sett.set_update_status(msg, "error")
+        if self.updater.latest:
+            self.title.update_btn.setEnabled(True)
+            self.title.update_btn.setText(f"↑  Обновить до {self.updater.latest['version']}")
 
     def attach_hotkeys(self, hk):
         self.hotkeys = hk
@@ -219,6 +280,8 @@ class MainWindow(QWidget):
             self.setWindowOpacity(s.window_opacity)
         if key.startswith("hk_"):
             self._register_hotkeys()
+        if key == "auto_update" and getattr(self, "updater", None):
+            self.updater.set_auto(s.auto_update)
         if key in ("langs", "target_lang", "source_lang", "two_way", "auto_detect"):
             self._update_title()
         if source == "settings":

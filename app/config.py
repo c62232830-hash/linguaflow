@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "LinguaFlow"
+APP_VERSION = "1.2"
+UPDATE_REPO = "c62232830-hash/linguaflow"     # GitHub releases feed
 APP_DIR = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
 APP_DIR.mkdir(parents=True, exist_ok=True)
 SETTINGS_PATH = APP_DIR / "settings.json"
@@ -113,6 +115,8 @@ class Settings:
     hk_explain: str = "Alt+Shift+E"
 
     history_enabled: bool = True
+    auto_update: bool = True           # check GitHub releases on start and every 6 h
+    skipped_version: str = ""
     win_geometry: list = field(default_factory=list)
 
     # ---------------------------------------------------------------

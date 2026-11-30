@@ -34,11 +34,12 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QHBoxLayout
                                QWidget)
 
 APP = "LinguaFlow"
-VERSION = "1.1"
+VERSION = "1.2"
 PY_VER = "3.12.10"
 PY_URL = f"https://www.python.org/ftp/python/{PY_VER}/python-{PY_VER}-embed-amd64.zip"
 GETPIP_URL = "https://bootstrap.pypa.io/get-pip.py"
 UNINST_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LinguaFlow"
+MARKER = "linguaflow-install.json"   # proves a folder was created by this installer
 NO_WINDOW = 0x08000000
 DETACHED = 0x00000008
 ACCENT, ACCENT2 = QColor("#3DA9FF"), QColor("#9B5CFF")
@@ -65,6 +66,17 @@ def has_nvidia() -> bool:
                               creationflags=NO_WINDOW).returncode == 0
     except Exception:
         return False
+
+
+def foreign_conflict(d: Path) -> str:
+    """Never overwrite folders this installer did not create (e.g. a source checkout)."""
+    if (d / MARKER).exists():
+        return ""
+    taken = [n for n in ("linguaflow", "python", "uninstall.exe") if (d / n).exists()]
+    if taken:
+        return (f"В папке {d} уже есть {', '.join(taken)}, созданные не установщиком. "
+                f"Чтобы ничего не повредить, выберите другую папку, например {d.parent / 'LinguaFlow-App'}.")
+    return ""
 
 
 def free_gb(path: Path) -> float:
@@ -117,6 +129,20 @@ def schedule_self_delete(d: Path):
     """uninstall.exe can't delete itself while running: cmd removes it after we exit."""
     subprocess.Popen(f'cmd /c ping 127.0.0.1 -n 3 >nul & del /f /q "{d / "uninstall.exe"}" & rmdir "{d}"',
                      creationflags=NO_WINDOW | DETACHED, close_fds=True)
+
+
+def stop_app(d: Path, wait_s: int = 12):
+    """Wait for LinguaFlow running from this folder to exit (it quits itself before an update),
+    then force-close whatever is left so the files can be replaced."""
+    ps(f"$d='{d}\\*'; $t=0; "
+       f"while(($p=@(Get-Process python,pythonw -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like $d }})).Count -and $t -lt {wait_s * 2})"
+       "{ Start-Sleep -Milliseconds 500; $t++ }; if($p.Count){ $p | Stop-Process -Force; Start-Sleep 1 }")
+
+
+def update_options(d: Path) -> tuple[bool, bool, bool]:
+    """Keep what the user chose at install time: (gpu, models, desktop)."""
+    gpu = (d / "python" / "Lib" / "site-packages" / "nvidia").exists()
+    return gpu, False, False          # models are already cached; desktop shortcut is left as is
 
 
 def launch_app(d: Path):
@@ -184,19 +210,38 @@ class InstallWorker(QThread):
                                       text=True, encoding="utf-8", errors="replace",
                                       creationflags=NO_WINDOW)
         n, tail = 0, []
+        mb_total = 0.0                   # megabytes downloaded in this command
+        cur_name, cur_done, last_ui, t_file, b_file = "", 0, 0.0, time.monotonic(), 0
         for line in self._proc.stdout:
             line = line.rstrip()
             if not line:
                 continue
+            prog = re.match(r"Progress (\d+) of (\d+)", line)
+            if prog:
+                # pip --progress-bar raw: byte counter of the current download
+                done, total = int(prog.group(1)), int(prog.group(2))
+                mb_total += max(0, done - cur_done) / 1e6
+                cur_done = done
+                now = time.monotonic()
+                if now - last_ui > 0.25 or done >= total:
+                    last_ui = now
+                    speed = (done - b_file) / 1e6 / max(0.001, now - t_file)
+                    self.status.emit(f"Загрузка {cur_name}: {done / 1e6:.0f} из {total / 1e6:.0f} МБ "
+                                     f"({100 * done // max(1, total)}%) · {speed:.1f} МБ/с")
+                    self._set(p0 + (p1 - p0) * (1 - math.exp(-(n + mb_total / 6) / expect_lines)))
+                continue
             tail = (tail + [line])[-25:]
             self._log(line)
             n += 1
-            self._set(p0 + (p1 - p0) * (1 - math.exp(-n / expect_lines)))   # never stalls, never overshoots
-            m = re.match(r"(Collecting|Downloading|Installing collected packages|STAGE)\s*:?\s*(.*)", line)
+            self._set(p0 + (p1 - p0) * (1 - math.exp(-(n + mb_total / 6) / expect_lines)))
+            m = re.match(r"\s*(Collecting|Downloading|Installing collected packages|STAGE)\s*:?\s*(.*)", line)
             if m:
                 what = m.group(2).split(" ")[0][:60]
+                if m.group(1) == "Downloading":
+                    cur_name = re.sub(r"-\d.*", "", what)          # "nvidia_cudnn_cu12-9.28…whl" -> name
+                    cur_done, t_file, b_file = 0, time.monotonic(), 0
                 self.status.emit({"Collecting": f"Пакет {what}", "Downloading": f"Загрузка {what}",
-                                  "STAGE": f"Модель {what}"}.get(m.group(1), "Устанавливаю пакеты…"))
+                                  "STAGE": f"Модель {what}"}.get(m.group(1), "Устанавливаю пакеты — это может занять пару минут…"))
         code = self._proc.wait()
         self._check()
         if code != 0:
@@ -206,7 +251,11 @@ class InstallWorker(QThread):
     def run(self):
         d = self.target
         try:
+            conflict = foreign_conflict(d)
+            if conflict:
+                raise RuntimeError(conflict)
             d.mkdir(parents=True, exist_ok=True)
+            (d / MARKER).write_text(f'{{"app": "{APP}", "version": "{VERSION}"}}\n', "utf-8")
             self._logf = open(d / "install.log", "a", encoding="utf-8")
             self._log(f"{APP} {VERSION} -> {d}  (GPU: {self.gpu}, модели: {self.models})")
             appdir, pydir = d / "linguaflow", d / "python"
@@ -214,7 +263,10 @@ class InstallWorker(QThread):
 
             self.status.emit("Копирую файлы приложения…")
             if appdir.exists():
-                shutil.rmtree(appdir)                 # upgrade: replace program files only
+                self.status.emit("Жду закрытия LinguaFlow…")
+                stop_app(d)
+                self.status.emit("Копирую файлы приложения…")
+                shutil.rmtree(appdir)     # upgrade of our own install (MARKER checked above)
             with zipfile.ZipFile(resource("payload.zip")) as z:
                 z.extractall(appdir)
             self._set(0.03)
@@ -248,7 +300,8 @@ class InstallWorker(QThread):
             rfile.write_text("\n".join(reqs) + "\n", "utf-8")
             p_deps = 0.72 if self.models else 0.94
             self._run([str(py), "-m", "pip", "install", "--no-warn-script-location",
-                       "--disable-pip-version-check", "--prefer-binary", "-r", str(rfile)],
+                       "--disable-pip-version-check", "--prefer-binary", "--progress-bar", "raw",
+                       "-r", str(rfile)],
                       0.13, p_deps, expect_lines=160 if self.gpu else 120)
 
             if self.models:
@@ -287,8 +340,8 @@ class UninstallWorker(QThread):
     def run(self):
         d = self.target
         try:
-            if not (d / "linguaflow" / "main.py").exists() and not (d / "python").exists():
-                raise RuntimeError(f"В папке {d} нет установленного LinguaFlow")
+            if not (d / MARKER).exists():
+                raise RuntimeError(f"В папке {d} нет LinguaFlow, установленного установщиком. Ничего не удалено.")
             self.status.emit("Закрываю LinguaFlow…")
             ps(f"Get-Process python,pythonw -ErrorAction SilentlyContinue | "
                f"Where-Object {{ $_.Path -like '{d}\\*' }} | Stop-Process -Force")
@@ -304,10 +357,11 @@ class UninstallWorker(QThread):
                 self.status.emit(f"Удаляю {sub}…")
                 shutil.rmtree(d / sub, ignore_errors=True)
                 self.progress.emit(0.3 + 0.3 * (i + 1))
-            try:
-                (d / "install.log").unlink()
-            except OSError:
-                pass
+            for f in ("install.log", MARKER):
+                try:
+                    (d / f).unlink()
+                except OSError:
+                    pass
             if self.purge:
                 self.status.emit("Удаляю настройки, историю и модели…")
                 shutil.rmtree(app_data_dir(), ignore_errors=True)
@@ -416,13 +470,16 @@ class Steps(QWidget):
 class Window(QWidget):
     def __init__(self, args):
         super().__init__()
-        self.uninstall = args.uninstall
+        self.mode = "uninstall" if args.uninstall else "update" if args.update else "install"
+        self.uninstall = self.mode == "uninstall"
+        self.updating = self.mode == "update"
         if args.dir:
             self.target = Path(args.dir)
         else:
             self.target = Path(sys.executable).parent if self.uninstall else default_dir()
         self.worker = None
-        self.setWindowTitle(f"{APP} — {'удаление' if self.uninstall else 'установка'}")
+        self.setWindowTitle(f"{APP} — " + {"uninstall": "удаление", "update": "обновление",
+                                            "install": "установка"}[self.mode])
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedSize(880, 560)
@@ -431,9 +488,10 @@ class Window(QWidget):
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        names = (["Подтверждение", "Удаление", "Готово"] if self.uninstall
-                 else ["Приветствие", "Папка установки", "Компоненты", "Установка", "Готово"])
-        self.steps = Steps(names, "Удаление" if self.uninstall else "Установка")
+        names = {"uninstall": ["Подтверждение", "Удаление", "Готово"],
+                 "update": ["Обновление", "Готово"],
+                 "install": ["Приветствие", "Папка установки", "Компоненты", "Установка", "Готово"]}[self.mode]
+        self.steps = Steps(names, {"uninstall": "Удаление", "update": "Обновление", "install": "Установка"}[self.mode])
         root.addWidget(self.steps)
         right = QVBoxLayout()
         right.setContentsMargins(30, 14, 18, 24)
@@ -463,8 +521,11 @@ class Window(QWidget):
         body.addLayout(nav)
         right.addLayout(body, 1)
         root.addLayout(right, 1)
-        (self._build_uninstall if self.uninstall else self._build_install)()
+        {"uninstall": self._build_uninstall, "update": self._build_update,
+         "install": self._build_install}[self.mode]()
         self._go(0)
+        if self.updating:
+            QTimer.singleShot(400, lambda: self._start_install(self.target))
 
     # ── pages ─────────────────────────────────────────────────────────
     def _page(self, title, sub=""):
@@ -589,12 +650,38 @@ class Window(QWidget):
         v.addWidget(self.l_unerr)
         v.addStretch(1)
 
+    def _build_update(self):
+        v = self._page(f"Обновление LinguaFlow до {VERSION}",
+                       "Настройки, история и скачанные модели сохранятся. LinguaFlow запустится сам.")
+        self.l_status = QLabel("Подготовка…")
+        v.addWidget(self.l_status)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.setTextVisible(False)
+        v.addWidget(self.bar)
+        self.l_pct = QLabel("0%")
+        self.l_pct.setObjectName("hint")
+        v.addWidget(self.l_pct)
+        self.logbox = QPlainTextEdit()
+        self.logbox.setReadOnly(True)
+        self.logbox.setMaximumBlockCount(400)
+        v.addWidget(self.logbox, 1)
+        v = self._page("Готово!")
+        self.l_done = QLabel("")
+        self.l_done.setWordWrap(True)
+        v.addWidget(self.l_done)
+        v.addStretch(1)
+
     # ── navigation ────────────────────────────────────────────────────
     def _go(self, i):
         self.stack.setCurrentIndex(i)
         self.steps.set(i)
         last = self.stack.count() - 1
-        if self.uninstall:
+        if self.updating:
+            self.b_back.setVisible(False)
+            self.b_next.setText(["Обновление…", "Закрыть"][i])
+            self.b_next.setEnabled(i == 1)
+        elif self.uninstall:
             self.b_back.setVisible(False)
             self.b_next.setText(["Удалить", "Удаление…", "Закрыть"][i])
             self.b_next.setEnabled(i != 1)
@@ -610,6 +697,9 @@ class Window(QWidget):
 
     def _next(self):
         i = self.stack.currentIndex()
+        if self.updating:
+            self.close()
+            return
         if self.uninstall:
             if i == 0:
                 self._go(1)
@@ -649,11 +739,16 @@ class Window(QWidget):
         self.l_space.setText(f"Нужно примерно {need:.1f} ГБ · свободно {free:.1f} ГБ" if ok
                              else "Укажите полный путь, например D:\\LinguaFlow")
         warn = ""
-        if ok and free < need:
+        conflict = foreign_conflict(Path(text)) if ok else ""
+        if conflict:
+            warn, ok = conflict, False
+        elif ok and free < need:
             warn, ok = "Недостаточно места на диске. Выберите другой диск.", False
         elif ok and len(text) > 80:
             warn = "Путь длинный: Windows может не загрузить часть библиотек. Лучше выбрать путь короче."
-        elif ok and Path(text).is_dir() and any(Path(text).iterdir()) and not (Path(text) / "linguaflow").exists():
+        elif ok and (Path(text) / MARKER).exists():
+            warn = "Здесь уже установлен LinguaFlow: он будет обновлён, настройки и история сохранятся."
+        elif ok and Path(text).is_dir() and any(Path(text).iterdir()):
             warn = "Папка не пустая: файлы LinguaFlow будут добавлены в неё."
         self.l_dirwarn.setText(warn)
         if self.stack.currentIndex() == 1:
@@ -664,8 +759,11 @@ class Window(QWidget):
     def _start_install(self, target: Path):
         self.target = target
         self.logbox.clear()
-        self.worker = InstallWorker(target, self.c_gpu.isChecked(), self.c_models.isChecked(),
-                                    self.c_desktop.isChecked())
+        if self.updating:
+            opts = update_options(target)
+        else:
+            opts = (self.c_gpu.isChecked(), self.c_models.isChecked(), self.c_desktop.isChecked())
+        self.worker = InstallWorker(target, *opts)
         self._wire(self.worker)
         self.worker.finished_ok.connect(self._install_done)
         self.worker.start()
@@ -687,6 +785,12 @@ class Window(QWidget):
             w.log.connect(self.logbox.appendPlainText)
 
     def _install_done(self, ok, err):
+        if ok and self.updating:
+            self.l_done.setText(f"LinguaFlow обновлён до версии {VERSION}. Запускаю…")
+            self._go(1)
+            launch_app(self.target)
+            QTimer.singleShot(1800, self.close)
+            return
         if ok:
             self.l_done.setText(f"LinguaFlow установлен в {self.target}.\n\n"
                                 "Ярлык есть в меню «Пуск»" + (" и на рабочем столе." if self.c_desktop.isChecked() else ".")
@@ -703,7 +807,7 @@ class Window(QWidget):
     def _retry(self):
         self.b_next.clicked.disconnect()
         self.b_next.clicked.connect(self._next)
-        self._go(3)
+        self._go(0 if self.updating else 3)
         self._start_install(self.target)
 
     def _uninstall_done(self, ok, err):
@@ -763,6 +867,7 @@ class Window(QWidget):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--uninstall", action="store_true")
+    ap.add_argument("--update", action="store_true")
     ap.add_argument("--silent", action="store_true")
     ap.add_argument("--purge", action="store_true")
     ap.add_argument("--dir")
@@ -791,7 +896,10 @@ def main():
             w = UninstallWorker(target, args.purge)
         else:
             target = Path(args.dir) if args.dir else default_dir()
-            w = InstallWorker(target, not args.no_gpu and has_nvidia(), not args.no_models, not args.no_desktop)
+            if args.update:
+                w = InstallWorker(target, *update_options(target))
+            else:
+                w = InstallWorker(target, not args.no_gpu and has_nvidia(), not args.no_models, not args.no_desktop)
         result = {}
         w.finished_ok.connect(lambda ok, err: (result.update(ok=ok, err=err), app.quit()))
         w.start()
